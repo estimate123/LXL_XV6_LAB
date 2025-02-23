@@ -83,6 +83,7 @@ testcall() {
     printf("FAIL: sysinfo failed\n");
     exit(1);
   }
+  printf("Current mem size is %llu numPocess %llu\n", info.freemem, info.nproc);
 
   if (sysinfo((struct sysinfo *) 0xeaeb0b5b00002f5e) !=  0xffffffffffffffff) {
     printf("FAIL: sysinfo succeeded with bad argument\n");

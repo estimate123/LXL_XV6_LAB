@@ -1,3 +1,12 @@
+
+#ifdef __ASSEMBLER__
+    // 定义汇编所需的宏或符号
+#else
+    // 定义 C 文件所需的 extern 声明
+    extern char *syscall_names[];
+#endif
+
+
 // System call numbers
 #define SYS_fork    1
 #define SYS_exit    2
@@ -20,3 +29,5 @@
 #define SYS_link   19
 #define SYS_mkdir  20
 #define SYS_close  21
+#define SYS_trace  22
+#define SYS_sysinfo   23

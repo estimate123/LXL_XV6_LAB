@@ -53,7 +53,9 @@ int fork1(void);  // Fork but panics on failure.
 void panic(char*);
 struct cmd *parsecmd(char*);
 
+
 // Execute cmd.  Never returns.
+__attribute__((noreturn)) 
 void
 runcmd(struct cmd *cmd)
 {
@@ -332,6 +334,10 @@ parsecmd(char *s)
 
   es = s + strlen(s);
   cmd = parseline(&s, es);
+
+  // lxl debug 信息，查看解析后的cmd是否证券
+  // printf("Parsed command: %s\n", cmd->type);
+
   peek(&s, es, "");
   if(s != es){
     fprintf(2, "leftovers: %s\n", s);

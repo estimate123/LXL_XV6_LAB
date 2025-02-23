@@ -6,6 +6,7 @@
 #include "memlayout.h"
 #include "spinlock.h"
 #include "proc.h"
+#include "sysinfo.h"
 
 uint64
 sys_exit(void)
@@ -95,3 +96,50 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+// trace function
+// get trace argument and save it in struct proc.trace_arg
+uint64
+sys_trace(void)
+{
+  int trace_mask;
+
+  // 使用argint函数，获取用户程序调用传入的参数。第一个参数放在a0寄存器中。
+  if(argint(0, &trace_mask) < 0)
+    return -1;
+
+  // lxl debug
+  printf("func sys_trace mask is %d\n", trace_mask);
+  
+  // 获取当前进程指针
+  struct proc *p = myproc();
+
+  // 将trace的传入参数，赋值给proc结构体
+  p->trace_arg = trace_mask;
+
+  return 0;
+}
+
+
+
+// sys_info function
+uint64
+sys_info(void)
+{
+  
+  struct sysinfo info;
+  uint64 addr;
+
+  if(argaddr(0, &addr) < 0) {
+    return -1;
+  }
+  
+  info.freemem = kfreemem();
+  info.nproc = nproc();
+
+  if(copyout(myproc()->pagetable, addr, (char *)&info, sizeof(info)) < 0 )
+    return -1;
+
+  return 0;
+}
+
