@@ -12,17 +12,29 @@ static int loadseg(pde_t *pgdir, uint64 addr, struct inode *ip, uint offset, uin
 int
 exec(char *path, char **argv)
 {
+  // 参数：
+  // path: 要执行的程序的路径
+  // argv: 该程序的参数
+
   char *s, *last;
   int i, off;
-  uint64 argc, sz = 0, sp, ustack[MAXARG+1], stackbase;
+  uint64 argc = 0;
+  uint64 sz = 0;  
+  uint64 sp;                   // 栈顶指针
+  uint64 ustack[MAXARG+1];
+  uint64 stackbase;
   struct elfhdr elf;
   struct inode *ip;
   struct proghdr ph;
   pagetable_t pagetable = 0, oldpagetable;
   struct proc *p = myproc();
 
+  pte_t *pte, *kernelPte;
+
+
   begin_op();
 
+  // 获取该程序的索引节点 inode ip
   if((ip = namei(path)) == 0){
     end_op();
     return -1;
@@ -35,6 +47,7 @@ exec(char *path, char **argv)
   if(elf.magic != ELF_MAGIC)
     goto bad;
 
+  // 为即将运行的新程序创建一个新的页表。
   if((pagetable = proc_pagetable(p)) == 0)
     goto bad;
 
@@ -49,11 +62,17 @@ exec(char *path, char **argv)
     if(ph.vaddr + ph.memsz < ph.vaddr)
       goto bad;
     uint64 sz1;
+    // 扩大pagetable映射的内存空间
     if((sz1 = uvmalloc(pagetable, sz, ph.vaddr + ph.memsz)) == 0)
       goto bad;
+
+    // lxl lab page table 2 添加用户地址空间 不能大于 kernel 地址空间PILC的判断
+    if(sz1 >= PLIC) goto bad;
+
     sz = sz1;
     if(ph.vaddr % PGSIZE != 0)
       goto bad;
+    // 将程序加载到该pagetable的VA： ph.vaddr
     if(loadseg(pagetable, ph.vaddr, ip, ph.off, ph.filesz) < 0)
       goto bad;
   }
@@ -97,6 +116,10 @@ exec(char *path, char **argv)
   if(copyout(pagetable, sp, (char *)ustack, (argc+1)*sizeof(uint64)) < 0)
     goto bad;
 
+
+
+
+    
   // arguments to user main(argc, argv)
   // argc is returned via the system call return
   // value, which goes in a0.
@@ -115,6 +138,32 @@ exec(char *path, char **argv)
   p->trapframe->epc = elf.entry;  // initial program counter = main
   p->trapframe->sp = sp; // initial stack pointer
   proc_freepagetable(oldpagetable, oldsz);
+
+  // lxl debug 2
+  printf("exec before copy process %2d print user pagetable:\n", p->pid);
+  //vmprint(p->pagetable);
+  printf("exec before copy process %2d print kernel pagetable:\n", p->pid);
+  //vmprint(p->Kpagetable);
+
+
+  // lxl lab page table 2 exec函数中，将用户user page table复制到process的kernel page table
+  // 释放process kernel pagetable中 旧的user page table映射
+  uvmunmap(p->Kpagetable, 0, oldsz/PGSIZE, 1);
+  // lxl 当前user process的page table以及被完全初始化完毕，可以复制到kernel pagetable中
+  for(uint64 va = 0; va < p->sz; va += PGSIZE) {
+    pte = walk(p->pagetable, va, 0);
+    kernelPte = walk(p->Kpagetable, va, 1);
+    *kernelPte = (*pte) & ~PTE_U;
+  }
+
+  // lxl debug 3
+  printf("exec after copy process %2d print user pagetable:\n", p->pid);
+  // vmprint(p->pagetable);
+  printf("exec after copy process %2d print kernel pagetable:\n", p->pid);
+  // vmprint(p->Kpagetable);
+
+  if(p->pid==1) vmprint(p->pagetable);
+
 
   return argc; // this ends up in a0, the first argument to main(argc, argv)
 

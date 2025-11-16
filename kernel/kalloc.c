@@ -65,6 +65,7 @@ kfree(void *pa)
 // Allocate one 4096-byte page of physical memory.
 // Returns a pointer that the kernel can use.
 // Returns 0 if the memory cannot be allocated.
+// lxl 1 kalloc返回的是物理地址吗？
 void *
 kalloc(void)
 {

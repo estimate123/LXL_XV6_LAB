@@ -6,7 +6,6 @@
 #include "memlayout.h"
 #include "spinlock.h"
 #include "proc.h"
-
 uint64
 sys_exit(void)
 {
@@ -43,12 +42,29 @@ sys_sbrk(void)
 {
   int addr;
   int n;
+  pte_t *pte, *kernelPte;
+  struct proc* p = myproc();
 
   if(argint(0, &n) < 0)
     return -1;
   addr = myproc()->sz;
   if(growproc(n) < 0)
     return -1;
+
+  // lxl lab page table 2
+
+  if(n > 0) {
+    for(uint64 va = addr; va < addr + n; va += PGSIZE) {
+      pte = walk(p->pagetable, va, 0);
+      kernelPte = walk(p->Kpagetable, va, 1);
+      *kernelPte = *(pte) & ~PTE_U;
+    }
+  } else {
+    for(uint64 va = addr - PGSIZE; va >= addr+n; va -= PGSIZE ) {
+      uvmunmap(p->Kpagetable, va, 1, 0);
+    }
+  }
+
   return addr;
 }
 

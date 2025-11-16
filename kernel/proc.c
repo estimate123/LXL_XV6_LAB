@@ -21,6 +21,13 @@ static void freeproc(struct proc *p);
 
 extern char trampoline[]; // trampoline.S
 
+extern char etext[];  // kernel.ld sets this to end of kernel code.
+
+/*
+ * the kernel's page table.
+ */
+extern pagetable_t kernel_pagetable;
+extern void freewalk(pagetable_t pagetable);
 // initialize the proc table at boot time.
 void
 procinit(void)
@@ -34,14 +41,17 @@ procinit(void)
       // Allocate a page for the process's kernel stack.
       // Map it high in memory, followed by an invalid
       // guard page.
-      char *pa = kalloc();
-      if(pa == 0)
-        panic("kalloc");
-      uint64 va = KSTACK((int) (p - proc));
-      kvmmap(va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
-      p->kstack = va;
+      // lxl 不需要在此处再为每个进程分配内核栈
+      // char *pa = kalloc();
+      // if(pa == 0)
+      //   panic("kalloc");
+      // uint64 va = KSTACK((int) (p - proc));
+      // kvmmap(va, (uint64)pa, PGSIZE, PTE_R | PTE_W);
+      // p->kstack = va;
+      // p->kstack_pa = pa;
   }
-  kvminithart();
+
+  // kvminithart();
 }
 
 // Must be called with interrupts disabled,
@@ -121,6 +131,25 @@ found:
     return 0;
   }
 
+
+  // Alloc kernel page table for the first process
+  // lxl 为每个process都申请一个 user process自己的kernel page table
+  p->Kpagetable = proc_kernelpagetable(p);
+
+  // lxl 在每个user process初始化时，为其分配内核栈
+  char *kstack_pa = kalloc();
+  if(kstack_pa == 0) {
+    release(&p->lock);
+    return 0;
+  }
+  uint64 kstack_va = TRAMPOLINE - 2 * PGSIZE;
+  p->kstack_pa = (uint64) kstack_pa;
+  p->kstack = kstack_va;
+
+  mappages(p->Kpagetable,  kstack_va, PGSIZE, (uint64) kstack_pa, PTE_R | PTE_W);
+
+
+
   // Set up new context to start executing at forkret,
   // which returns to user space.
   memset(&p->context, 0, sizeof(p->context));
@@ -142,6 +171,11 @@ freeproc(struct proc *p)
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;
+
+  if(p->Kpagetable)
+    proc_freekernelpagetable(p->kstack, p->Kpagetable, p->sz);
+
+
   p->sz = 0;
   p->pid = 0;
   p->parent = 0;
@@ -185,6 +219,48 @@ proc_pagetable(struct proc *p)
   return pagetable;
 }
 
+
+// alloc user process kernel page table
+pagetable_t
+proc_kernelpagetable(struct proc* p)
+{
+  pagetable_t pagetable;
+
+  pagetable = (pagetable_t) kalloc();
+  if(pagetable == 0)
+    return 0;
+  memset(pagetable, 0, PGSIZE);
+
+
+  // uart registers
+  userkvmmap(pagetable, UART0, UART0, PGSIZE, PTE_R | PTE_W);
+
+  // virtio mmio disk interface
+  userkvmmap(pagetable, VIRTIO0, VIRTIO0, PGSIZE, PTE_R | PTE_W);
+
+  // CLINT
+  userkvmmap(pagetable, CLINT, CLINT, 0x10000, PTE_R | PTE_W);
+
+  // PLIC
+  userkvmmap(pagetable, PLIC, PLIC, 0x400000, PTE_R | PTE_W);
+
+  // map kernel text executable and read-only.
+  userkvmmap(pagetable, KERNBASE, KERNBASE, (uint64)etext-KERNBASE, PTE_R | PTE_X);
+
+  // map kernel data and the physical RAM we'll make use of.
+  userkvmmap(pagetable, (uint64)etext, (uint64)etext, PHYSTOP-(uint64)etext, PTE_R | PTE_W);
+
+  // map the trampoline for trap entry/exit to
+  // the highest virtual address in the kernel.
+  userkvmmap(pagetable, TRAMPOLINE, (uint64)trampoline, PGSIZE, PTE_R | PTE_X);
+
+  // map the process's kernel stack into the process's kernel page table
+  //userkvmmap(pagetable, p->kstack, p->kstack_pa, PGSIZE, PTE_R | PTE_W);
+
+  return pagetable;
+
+}
+
 // Free a process's page table, and free the
 // physical memory it refers to.
 void
@@ -193,6 +269,24 @@ proc_freepagetable(pagetable_t pagetable, uint64 sz)
   uvmunmap(pagetable, TRAMPOLINE, 1, 0);
   uvmunmap(pagetable, TRAPFRAME, 1, 0);
   uvmfree(pagetable, sz);
+}
+
+
+// lxl 每个process释放自己kernel page table的函数
+void
+proc_freekernelpagetable(uint64 kstack, pagetable_t pagetable, uint64 sz)
+{
+  uvmunmap(pagetable, UART0, 1, 0);
+  uvmunmap(pagetable, VIRTIO0, 1, 0);
+  uvmunmap(pagetable, CLINT, 0x10000/PGSIZE, 0);
+  uvmunmap(pagetable, PLIC, 0x400000/PGSIZE, 0);
+  uvmunmap(pagetable, KERNBASE, ((uint64)etext-KERNBASE)/PGSIZE, 0);
+  uvmunmap(pagetable, (uint64)etext, (PHYSTOP-(uint64)etext)/PGSIZE, 0);
+  uvmunmap(pagetable, TRAMPOLINE, 1, 0);
+  uvmunmap(pagetable, 0, sz/PGSIZE, 0);
+  //释放kstack以及其物理地址
+  uvmunmap(pagetable, kstack, 1, 1);
+  freewalk(pagetable);
 }
 
 // a user program that calls exec("/init")
@@ -212,14 +306,28 @@ void
 userinit(void)
 {
   struct proc *p;
+  pte_t *pte, *kernelPte;
 
   p = allocproc();
   initproc = p;
   
   // allocate one user page and copy init's instructions
   // and data into it.
+  // lxl 将initCode复制到pagetable VA 0 指向的一块新申请出来的物理内存中
+  //     此时user pagetable 只有一条映射，用户空间大小只有4K
   uvminit(p->pagetable, initcode, sizeof(initcode));
   p->sz = PGSIZE;
+
+  // 将user空间的该page entry复制到kernel空间
+  pte = walk(p->pagetable, 0, 0);
+  kernelPte = walk(p->Kpagetable, 0, 1);
+  *kernelPte = (*pte) & ~PTE_U; // 该pageEntry复制到kernel空间要去除user标志位
+
+  // lxl debug 1
+  printf("userinit process %2d print user pagetable:\n", p->pid);
+  // vmprint(p->pagetable);
+  printf("userinit process %2d print kernel pagetable:\n", p->pid);
+  // vmprint(p->Kpagetable);
 
   // prepare for the very first "return" from kernel to user.
   p->trapframe->epc = 0;      // user program counter
@@ -261,6 +369,7 @@ fork(void)
   int i, pid;
   struct proc *np;
   struct proc *p = myproc();
+  pte_t *pte, *kernelPte;
 
   // Allocate process.
   if((np = allocproc()) == 0){
@@ -274,6 +383,13 @@ fork(void)
     return -1;
   }
   np->sz = p->sz;
+
+  // lxl lab page table 2 fork函数中，将new process的user pagetable复制到 kernel pagetable
+  for(uint64 va = 0; va < np->sz; va+= PGSIZE) {
+    pte = walk(np->pagetable, va, 0);
+    kernelPte = walk(np->Kpagetable, va, 1);
+    *kernelPte = (*pte) & ~PTE_U;
+  }
 
   np->parent = p;
 
@@ -473,11 +589,15 @@ scheduler(void)
         // before jumping back to us.
         p->state = RUNNING;
         c->proc = p;
+        w_satp(MAKE_SATP(p->Kpagetable));
+        sfence_vma();
         swtch(&c->context, &p->context);
 
         // Process is done running for now.
         // It should have changed its p->state before coming back.
         c->proc = 0;
+        w_satp(MAKE_SATP(kernel_pagetable));
+        sfence_vma();
 
         found = 1;
       }

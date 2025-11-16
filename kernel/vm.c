@@ -5,6 +5,9 @@
 #include "riscv.h"
 #include "defs.h"
 #include "fs.h"
+#include "spinlock.h"
+#include "proc.h"
+
 
 /*
  * the kernel's page table.
@@ -121,6 +124,13 @@ kvmmap(uint64 va, uint64 pa, uint64 sz, int perm)
     panic("kvmmap");
 }
 
+void
+userkvmmap(pagetable_t p, uint64 va, uint64 pa, uint64 sz, int perm)
+{
+  if(mappages(p, va, sz, pa, perm) != 0)
+    panic("userkvmmap");
+}
+
 // translate a kernel virtual address to
 // a physical address. only needed for
 // addresses on the stack.
@@ -132,7 +142,10 @@ kvmpa(uint64 va)
   pte_t *pte;
   uint64 pa;
   
-  pte = walk(kernel_pagetable, va, 0);
+  // lxl 在kernel/vm.c，kvmpa()方法会在进程执行期间调用，此时需要修改为获取进程内核页表，而不是全局内核页表
+  // pte = walk(kernel_pagetable, va, 0);
+  pte = walk(myproc()->Kpagetable, va, 0);
+
   if(pte == 0)
     panic("kvmpa");
   if((*pte & PTE_V) == 0)
@@ -146,7 +159,7 @@ kvmpa(uint64 va)
 // be page-aligned. Returns 0 on success, -1 if walk() couldn't
 // allocate a needed page-table page.
 int
-mappages(pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm)
+mappages(pagetable_t pagetable, uint64  va, uint64 size, uint64 pa, int perm)
 {
   uint64 a, last;
   pte_t *pte;
@@ -271,13 +284,16 @@ uvmdealloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz)
 
 // Recursively free page-table pages.
 // All leaf mappings must already have been removed.
+// lxl 释放pagetable所有映射的物理page的函数，最后并释放pagetable本身
 void
 freewalk(pagetable_t pagetable)
 {
   // there are 2^9 = 512 PTEs in a page table.
   for(int i = 0; i < 512; i++){
     pte_t pte = pagetable[i];
+    
     if((pte & PTE_V) && (pte & (PTE_R|PTE_W|PTE_X)) == 0){
+      // 如果该页表项有效且没有 RWX 执行权限，说明该页表项指向下一级别的page table
       // this PTE points to a lower-level page table.
       uint64 child = PTE2PA(pte);
       freewalk((pagetable_t)child);
@@ -288,6 +304,42 @@ freewalk(pagetable_t pagetable)
   }
   kfree((void*)pagetable);
 }
+
+
+// lxl add page table print func
+void
+vmprint(pagetable_t pagetable)
+{
+  pte_t pte_l2, pte_l1, pte_l0;
+  pagetable_t pPT_1, pPT_0;
+
+  printf("page table 0x%p\n", pagetable);
+
+  for(int i = 0; i < 512; i++){
+    pte_l2 = pagetable[i];
+    if(pte_l2 & PTE_V) {
+      printf(".. %d pte %p pa %p %x\n", i, pte_l2,  PTE2PA(pte_l2), pte_l2);
+      // 物理地址转换为pageTable地址
+      pPT_1 = (pagetable_t) PTE2PA(pte_l2);
+      for(int j = 0; j < 512; j++){
+        pte_l1 = pPT_1[j];
+        if(pte_l1 & PTE_V) {
+          printf(".. .. %d pte %p pa %p %x\n", j, pte_l1,  PTE2PA(pte_l1), pte_l1);
+          pPT_0 = (pagetable_t) PTE2PA(pte_l1);
+          for(int k = 0; k < 512; k++){
+            pte_l0 = pPT_0[k];
+            if(pte_l0 & PTE_V) {
+              printf(".. .. .. %d pte %p pa %p %x\n", k, pte_l0,  PTE2PA(pte_l0), pte_l0);
+            }
+          }
+        }
+      }
+    }
+
+  }
+  
+}
+
 
 // Free user memory pages,
 // then free page-table pages.
@@ -379,6 +431,9 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 int
 copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
 {
+  
+  return copyin_new(pagetable, dst, srcva, len);
+  /*
   uint64 n, va0, pa0;
 
   while(len > 0){
@@ -396,6 +451,7 @@ copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
     srcva = va0 + PGSIZE;
   }
   return 0;
+  */
 }
 
 // Copy a null-terminated string from user to kernel.
